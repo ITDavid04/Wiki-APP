@@ -304,14 +304,7 @@ function enhance(prose, p){
     img.loading = 'lazy'; img.decoding = 'async';
   });
   $$('table', prose).forEach(t => { const w = document.createElement('div'); w.className = 'tbl'; t.replaceWith(w); w.appendChild(t); });
-  $$('pre > code.language-mermaid', prose).forEach(code => {
-    const box = document.createElement('div');
-    box.className = 'callout';
-    box.innerHTML = `Hier steht ein Diagramm. Die App zeigt es noch nicht an, auf <a href="${esc(blobUrl(p))}" target="_blank" rel="noopener">GitHub</a> siehst du es gezeichnet.<details><summary>Quelltext des Diagramms</summary></details>`;
-    const pre = code.parentElement;
-    pre.replaceWith(box);
-    $('details', box).appendChild(pre);
-  });
+  $$('pre > code.language-mermaid', prose).forEach(code => drawDiagram(code.parentElement, code.textContent));
   let rot = 0;
   $$('p, li, blockquote, h2, h3, h4', prose).forEach(el => {
     if (el.parentElement.closest('[data-ampel]')) return;
@@ -333,6 +326,99 @@ function enhance(prose, p){
     });
   }
 }
+
+
+/* ---------- Diagramme (Mermaid, wird erst beim ersten Diagramm geladen) ---------- */
+let mermaidLib = null, diagramNo = 0;
+const diagrams = new Set();
+function loadMermaid(){
+  if (!mermaidLib) mermaidLib = import('./vendor/mermaid/mermaid.esm.min.mjs').then(m => m.default).catch(e => { mermaidLib = null; throw e; });
+  return mermaidLib;
+}
+function cssVar(n){ return getComputedStyle(document.documentElement).getPropertyValue(n).trim(); }
+/* Farbreihe für Diagramme, die mehrere Farben brauchen (zum Beispiel die Timeline): sanfte Töne, Schrift immer in --ink */
+function skala(dunkel){
+  const h = [152, 38, 205, 12, 265, 95, 330, 175, 55, 235, 20, 120];
+  const o = {};
+  h.forEach((w, i) => {
+    o['cScale' + i] = dunkel ? `hsl(${w} 32% 24%)` : `hsl(${w} 55% 84%)`;
+    o['cScaleLabel' + i] = cssVar('--ink');
+    o['cScaleInv' + i] = cssVar('--ink');
+  });
+  return o;
+}
+function mermaidConfig(){
+  const dunkel = (document.documentElement.getAttribute('data-theme') || (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light')) === 'dark';
+  const font = cssVar('--font') || 'sans-serif';
+  return {
+    startOnLoad: false, securityLevel: 'strict', theme: 'base', fontFamily: font,
+    themeVariables: {
+      darkMode: dunkel, background: 'transparent', fontFamily: font,
+      primaryColor: cssVar('--accent-soft'), primaryTextColor: cssVar('--ink'), primaryBorderColor: cssVar('--accent'),
+      lineColor: cssVar('--muted'), secondaryColor: cssVar('--bg-2'), tertiaryColor: cssVar('--card'),
+      textColor: cssVar('--ink'), noteBkgColor: cssVar('--mark'), noteTextColor: cssVar('--mark-ink'),
+      actorBkg: cssVar('--accent-soft'), actorBorder: cssVar('--accent'), actorTextColor: cssVar('--ink'),
+      ...skala(dunkel),
+      signalColor: cssVar('--ink'), signalTextColor: cssVar('--ink'), labelBoxBkgColor: cssVar('--card'), labelTextColor: cssVar('--ink')
+    }
+  };
+}
+async function paintDiagram(d){
+  try {
+    const mm = await loadMermaid();
+    mm.initialize(mermaidConfig());
+    const { svg } = await mm.render('dgm' + (++diagramNo), d.src);
+    if (!d.box.isConnected) return;
+    d.view.innerHTML = svg;
+    /* passt sich der Breite an, wird aber nie kleiner als 900 px (oder seine natürliche Größe): sonst ist die Schrift unlesbar, darunter scrollt es seitlich */
+    const el = $('svg', d.view), vb = (el.getAttribute('viewBox') || '').split(/[ ,]+/).map(Number);
+    if (vb.length === 4 && vb[2] > 0) el.style.minWidth = Math.min(vb[2], 900) + 'px';
+    d.box.classList.remove('is-error');
+    d.view.setAttribute('role', 'img');
+    d.view.setAttribute('aria-label', 'Diagramm, der Quelltext steht darunter');
+  } catch (e) {
+    d.box.classList.add('is-error');
+    d.view.innerHTML = '<p class="diagram-note">Das Diagramm konnte nicht gezeichnet werden (beim ersten Mal braucht es kurz Internet). Der Quelltext steht darunter.</p>';
+    d.details.open = true;
+  }
+}
+function drawDiagram(pre, src){
+  const box = document.createElement('figure');
+  box.className = 'diagram';
+  box.innerHTML = '<div class="diagram-view"><p class="diagram-note">Diagramm wird gezeichnet …</p></div>' +
+    '<div class="diagram-bar"><button type="button" class="diagram-big">Groß ansehen</button></div>' +
+    '<details><summary>Quelltext des Diagramms</summary></details>';
+  const view = $('.diagram-view', box), details = $('details', box);
+  pre.replaceWith(box);
+  details.appendChild(pre);
+  const d = { box, view, details, src };
+  diagrams.add(d);
+  $('.diagram-big', box).addEventListener('click', () => {
+    const svg = $('svg', view);
+    if (!svg) return;
+    const dlg = document.createElement('div');
+    dlg.className = 'diagram-full';
+    dlg.setAttribute('role', 'dialog'); dlg.setAttribute('aria-modal', 'true'); dlg.setAttribute('aria-label', 'Diagramm groß');
+    dlg.dataset.lenisPrevent = '';
+    dlg.innerHTML = '<button type="button" class="ibtn diagram-close" aria-label="Schließen">&#10005;</button><div class="diagram-full-scroll"></div>';
+    const copy = svg.cloneNode(true);
+    copy.removeAttribute('style'); copy.removeAttribute('width'); copy.removeAttribute('height');
+    const vb = (svg.getAttribute('viewBox') || '').split(/[ ,]+/).map(Number);
+    if (vb.length === 4) copy.style.width = Math.max(vb[2] * 1.4, 900) + 'px';
+    $('.diagram-full-scroll', dlg).appendChild(copy);
+    const close = () => { dlg.remove(); document.removeEventListener('keydown', onKey); };
+    const onKey = ev => { if (ev.key === 'Escape') close(); };
+    document.addEventListener('keydown', onKey);
+    $('.diagram-close', dlg).addEventListener('click', close);
+    document.body.appendChild(dlg);
+    $('.diagram-close', dlg).focus();
+  });
+  paintDiagram(d);
+}
+/* Theme gewechselt: sichtbare Diagramme in den neuen Farben zeichnen */
+window.addEventListener('fiae-theme', () => {
+  for (const d of diagrams) { if (d.box.isConnected) paintDiagram(d); else diagrams.delete(d); }
+});
 
 /* ---------- Prüfungsmodus ---------- */
 const examState = { filter: 'offen', regal: 'all' };

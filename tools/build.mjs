@@ -104,6 +104,16 @@ if (/\.(woff|ttf)\)/.test(katexCss)) throw new Error('KaTeX-CSS: woff- oder ttf-
 await put('vendor/katex/katex.min.css', katexCss);
 for (const f of await readdir(path.join(KATEX, 'fonts'))) if (f.endsWith('.woff2')) await copy(path.join(KATEX, 'fonts', f), 'vendor/katex/fonts/' + f);
 
+/* Mermaid für Diagramme: nur die .mjs-Dateien (ohne Source-Maps, rund 3,5 MB). Sie kommen NICHT in den Vorlade-Speicher,
+   sondern lädt der Service Worker erst beim ersten Diagramm und behält sie danach (eigener Speicher, siehe sw.js) */
+const MERMAID = path.join(NM, 'mermaid', 'dist');
+const MERMAID_VERSION = JSON.parse(await read(path.join(NM, 'mermaid', 'package.json'))).version;
+await copy(path.join(MERMAID, 'mermaid.esm.min.mjs'), 'vendor/mermaid/mermaid.esm.min.mjs');
+for (const f of await readdir(path.join(MERMAID, 'chunks', 'mermaid.esm.min'))) {
+  if (f.endsWith('.mjs')) await copy(path.join(MERMAID, 'chunks', 'mermaid.esm.min', f), 'vendor/mermaid/chunks/mermaid.esm.min/' + f);
+}
+await copy(path.join(NM, 'mermaid', 'LICENSE'), 'vendor/LICENSES/mermaid.txt');
+
 /* Lizenzen der mitgelieferten Bibliotheken und der Schrift */
 const pkgs = PKG.dependencies;
 await copy(path.join(THREE, 'LICENSE'), 'vendor/LICENSES/three.txt');
@@ -117,6 +127,7 @@ await put('vendor/LICENSES/README.txt', 'Mitgelieferte Bibliotheken und Schrift:
 
 /* Service Worker: Prüfsumme über alle Dateien, Liste zum Vorladen */
 const files = (await walk(OUT)).filter(f => f !== '.nojekyll' && !f.startsWith('vendor/LICENSES/'));
+const vorladen = files.filter(f => !f.startsWith('ton/') && !f.startsWith('vendor/mermaid/'));
 const basis = PKG.version.split('.').slice(0, 2).join('.');
 const hash = createHash('sha256');
 hash.update(basis);
@@ -151,7 +162,7 @@ await put('index.html', (await read(path.join(OUT, 'index.html'))).replace('/*AP
 
 let sw = await read(path.join(SRC, 'sw.js'));
 noDashes('src/sw.js', sw);
-sw = sw.replace("'/*VERSION*/'", `'${version}'`).replace('/*PRECACHE*/[]', JSON.stringify(['./', ...files.filter(f => !f.startsWith('ton/'))]));
+sw = sw.replace("'/*VERSION*/'", `'${version}'`).replace("'/*MERMAID*/'", `'${MERMAID_VERSION}'`).replace('/*PRECACHE*/[]', JSON.stringify(['./', ...vorladen]));
 await put('sw.js', await mini(sw, false));
 /* nicht vorgeladen: der nächste Build und die App selbst (Hinweis "Neu laden") fragen sie frisch ab */
 await put('version.json', JSON.stringify({ version: appVersion, hash: version, stand: catalog.stand, artikel: catalog.artikel.length }) + '\n');
