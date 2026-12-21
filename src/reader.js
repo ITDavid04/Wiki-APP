@@ -363,7 +363,40 @@ function mermaidConfig(){
     }
   };
 }
+/* Timeline auf dem Handy: Mermaid zeichnet sie nur waagerecht (sehr breit), darum dort eine senkrechte Zeitleiste aus dem Quelltext */
+const schmal = matchMedia('(max-width: 640px)');
+function timelineList(src){
+  const ol = document.createElement('ol');
+  ol.className = 'tl';
+  let last = null;
+  const add = (zeit, texte) => {
+    const li = document.createElement('li');
+    const b = document.createElement('b'); b.textContent = zeit; li.appendChild(b);
+    for (const t of texte) { const sp = document.createElement('span'); sp.textContent = t; li.appendChild(sp); }
+    ol.appendChild(li); last = li;
+  };
+  for (const raw of src.split('\n').slice(1)) {
+    const line = raw.trim();
+    if (!line || line.startsWith('%%')) continue;
+    if (/^title\s/i.test(line)) { const h = document.createElement('p'); h.className = 'tl-title'; h.textContent = line.replace(/^title\s+/i, ''); ol._title = h; continue; }
+    if (/^section\s/i.test(line)) { const li = document.createElement('li'); li.className = 'tl-sec'; li.textContent = line.replace(/^section\s+/i, ''); ol.appendChild(li); continue; }
+    if (line.startsWith(':') && last) { const sp = document.createElement('span'); sp.textContent = line.replace(/^:\s*/, ''); last.appendChild(sp); continue; }
+    const teile = line.split(':').map(x => x.trim()).filter(Boolean);
+    if (teile.length > 1) add(teile[0], teile.slice(1));
+  }
+  const wrap = document.createElement('div');
+  if (ol._title) wrap.appendChild(ol._title);
+  wrap.appendChild(ol);
+  return wrap;
+}
 async function paintDiagram(d){
+  if (/^\s*timeline\b/.test(d.src) && schmal.matches) {
+    d.view.replaceChildren(timelineList(d.src));
+    d.box.classList.remove('is-error');
+    d.box.classList.add('is-liste');
+    return;
+  }
+  d.box.classList.remove('is-liste');
   try {
     const mm = await loadMermaid();
     mm.initialize(mermaidConfig());
@@ -415,6 +448,10 @@ function drawDiagram(pre, src){
   });
   paintDiagram(d);
 }
+/* Bildschirm wird schmal oder breit (Handy drehen): Timelines in der passenden Form neu zeichnen */
+schmal.addEventListener('change', () => {
+  for (const d of diagrams) { if (!d.box.isConnected) diagrams.delete(d); else if (/^\s*timeline\b/.test(d.src)) paintDiagram(d); }
+});
 /* Theme gewechselt: sichtbare Diagramme in den neuen Farben zeichnen */
 window.addEventListener('fiae-theme', () => {
   for (const d of diagrams) { if (d.box.isConnected) paintDiagram(d); else diagrams.delete(d); }
